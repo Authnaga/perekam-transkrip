@@ -81,6 +81,7 @@
   .btn-rec.recording{background:var(--red-dark)}
   .btn-soft{flex:1;background:var(--soft);color:var(--teal-dark);border:1px solid var(--line)}
   .btn-small{padding:9px 12px;border-radius:11px;font-size:13.5px;flex:0 1 auto}
+  .btn-new{width:100%;margin-top:10px;background:var(--teal);color:#fff;font-size:16px;box-shadow:0 10px 22px rgba(11,122,104,.25)}
   .note{background:var(--warn);color:var(--warn-ink);border:1px solid #ffe1ae;border-radius:13px;
     padding:11px 13px;font-size:13.5px;line-height:1.5;margin-top:14px;display:none}
   .note.show{display:block}
@@ -123,7 +124,7 @@
         <h1>Perekam Transkrip</h1>
         <p class="sub">Rekam suara, teksnya muncul langsung saat orang berbicara.</p>
         <div class="headrow">
-          <span class="ver" id="verBadge">v1.0.1</span>
+          <span class="ver" id="verBadge">v1.0.2</span>
           <button class="btn-head" id="btnUpdate" type="button">↻ Cek Update</button>
           <button class="btn-head" id="btnInstall" type="button" style="display:none">⬇ Pasang Aplikasi</button>
         </div>
@@ -182,6 +183,7 @@
       <button class="btn-soft" id="btnPause" type="button" disabled>Jeda</button>
       <button class="btn-soft" id="btnStop" type="button" disabled>■ Berhenti</button>
     </div>
+    <button class="btn-new" id="btnNew" type="button">＋ Rekaman Baru</button>
 
     <div class="note" id="note"></div>
   </section>
@@ -199,7 +201,6 @@
     <div class="actions">
       <button class="btn-soft btn-small" id="btnCopy" type="button">Salin teks</button>
       <button class="btn-soft btn-small" id="btnTxt" type="button">Unduh teks (.txt)</button>
-      <button class="btn-soft btn-small" id="btnClear" type="button">Bersihkan layar</button>
     </div>
   </section>
 
@@ -221,10 +222,10 @@
 <script>
 (function(){
   "use strict";
-  var VERSION="1.0.1";
+  var VERSION="1.0.2";
   var $ = function(id){ return document.getElementById(id); };
   var timerEl=$("timer"), stateEl=$("state"), noteEl=$("note"), titleEl=$("title"), langEl=$("lang");
-  var btnRec=$("btnRec"), btnPause=$("btnPause"), btnStop=$("btnStop");
+  var btnRec=$("btnRec"), btnPause=$("btnPause"), btnStop=$("btnStop"), btnNew=$("btnNew");
   var segmentsEl=$("segments"), interimEl=$("interim"), emptyEl=$("emptyText"), wordCountEl=$("wordCount");
   var savedListEl=$("savedList"), savedEmptyEl=$("savedEmpty"), savedCountEl=$("savedCount");
   var wave=$("wave"), wctx=wave.getContext("2d");
@@ -235,7 +236,7 @@
   var stream=null, recorder=null, chunks=[], mimeType="", audioCtx=null, analyser=null, rafId=null;
   var recognition=null, speechWanted=false, speechBlocked=false, restartTimer=null;
   var segments=[], currentTitle="", currentLang="id-ID", wakeLock=null, levels=[];
-  var currentMode="both", noSpeechCount=0;
+  var currentMode="both", noSpeechCount=0, screenUnsaved=false;
   var MODE_KEY="perekam-transkrip-mode";
   var modeRadios=Array.prototype.slice.call(document.querySelectorAll('input[name="mode"]'));
 
@@ -509,13 +510,14 @@
     btnPause.disabled=!recording;
     btnPause.textContent=paused ? "Lanjut" : "Jeda";
     btnStop.disabled=!recording;
+    btnNew.disabled=recording;
     titleEl.disabled=recording;
     langEl.disabled=recording;
   }
 
   async function startRecording(){
     showNote("");
-    if(segments.length && !confirm("Mulai rekaman baru? Transkrip di layar akan dibersihkan. Rekaman yang sudah tersimpan tetap ada.")) return;
+    if(screenUnsaved && (segments.length || elapsedBefore>0) && !confirm("Di layar ada hasil yang belum tersimpan. Mulai rekaman baru dan bersihkan layar? Rekaman yang sudah tersimpan tetap ada.")) return;
     currentMode=selectedMode();
     if(currentMode==="transcript"){
       /* HP: mikrofon hanya bisa dipakai satu API. Mode ini HANYA SpeechRecognition,
@@ -529,7 +531,7 @@
       titleEl.value=currentTitle;
       currentLang=langEl.value;
       chunks=[]; mimeType=""; recorder=null; stream=null; speechBlocked=false; noSpeechCount=0; levels=[];
-      recording=true; paused=false; elapsedBefore=0; startedAt=Date.now();
+      recording=true; paused=false; elapsedBefore=0; startedAt=Date.now(); screenUnsaved=true;
       applyModeUI();
       startSpeech();
       if(navigator.wakeLock && navigator.wakeLock.request){
@@ -574,7 +576,7 @@
     mimeType=recorder.mimeType||mimeType||"audio/webm";
     recorder.ondataavailable=function(ev){ if(ev.data && ev.data.size) chunks.push(ev.data); };
     recorder.onstop=onRecorderStop;
-    recording=true; paused=false; elapsedBefore=0; startedAt=Date.now();
+    recording=true; paused=false; elapsedBefore=0; startedAt=Date.now(); screenUnsaved=true;
     recorder.start(1000);
     try{
       audioCtx=new (window.AudioContext||window.webkitAudioContext)();
@@ -657,6 +659,7 @@
     };
     try{
       await idbPut(item);
+      screenUnsaved=false;
       setState("Tersimpan: "+item.title+" ("+fmt(item.duration)+")"+(item.blob?"":" — tanpa audio"),false);
       await renderSaved();
     }catch(e){
@@ -796,12 +799,22 @@
       duration:Math.round(elapsed()),lang:langEl.value,segments:segments};
     downloadBlob(new Blob([textFile(item)],{type:"text/plain;charset=utf-8"}),safeName(item.title)+".txt");
   });
-  $("btnClear").addEventListener("click",function(){
-    if(recording){ showNote("Berhenti dulu sebelum membersihkan layar."); return; }
-    if(segments.length && !confirm("Bersihkan transkrip di layar? Rekaman tersimpan tidak ikut terhapus.")) return;
+  function newRecording(){
+    if(recording) return;
+    if(screenUnsaved && (segments.length || elapsedBefore>0) &&
+       !confirm("Di layar ada hasil yang belum tersimpan. Mulai rekaman baru dan bersihkan layar? Rekaman yang sudah tersimpan tetap ada.")) return;
     segments=[]; interimEl.textContent=""; elapsedBefore=0; timerEl.textContent="00:00";
-    renderTranscript(); setState("Siap merekam",false);
-  });
+    titleEl.value=""; currentTitle=""; chunks=[]; levels=[]; noSpeechCount=0; speechBlocked=false;
+    screenUnsaved=false;
+    showNote("");
+    renderTranscript(); drawWave(); applyModeUI();
+    setState("Siap merekam",false);
+    setButtons();
+    if(window.matchMedia && window.matchMedia("(pointer:fine)").matches){
+      try{ titleEl.focus(); }catch(e){}
+    }
+  }
+  btnNew.addEventListener("click",newRecording);
   window.addEventListener("online",updateNet);
   window.addEventListener("offline",updateNet);
   document.addEventListener("visibilitychange",function(){

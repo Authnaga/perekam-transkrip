@@ -1,4 +1,4 @@
-const CACHE='perekam-transkrip-v1.0.1';
+const CACHE='perekam-transkrip-v1.0.2';
 const PREFIX='perekam-transkrip-';
 const ASSETS=['./','index.html','manifest.webmanifest','icon-192.png','icon-512.png','icon.svg'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting()));});
