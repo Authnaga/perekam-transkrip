@@ -92,9 +92,10 @@
     min-height:230px;max-height:46vh;overflow:auto;border:1.5px solid var(--line);border-radius:14px;
     padding:14px;line-height:1.65;font-size:16.5px;background:#fbfdfc;scroll-behavior:smooth}
   #transcript .empty{color:var(--muted);font-size:15px}
-  .seg{margin:0 0 10px}
+  .seg{margin:0 0 14px}
   .seg time{color:var(--teal);font-weight:800;font-size:12.5px;margin-right:8px;font-variant-numeric:tabular-nums}
   #interim{color:#8a9691;font-style:italic;margin:0}
+  .interim-inline{color:#8a9691;font-style:italic}
   #interim:empty{display:none}
   .actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}
   .saved-item{border:1px solid var(--line);border-radius:15px;padding:14px;margin-top:11px;background:#fff}
@@ -124,7 +125,7 @@
         <h1>Perekam Transkrip</h1>
         <p class="sub">Rekam suara, teksnya muncul langsung saat orang berbicara.</p>
         <div class="headrow">
-          <span class="ver" id="verBadge">v1.0.2</span>
+          <span class="ver" id="verBadge">v1.0.3</span>
           <button class="btn-head" id="btnUpdate" type="button">↻ Cek Update</button>
           <button class="btn-head" id="btnInstall" type="button" style="display:none">⬇ Pasang Aplikasi</button>
         </div>
@@ -222,7 +223,7 @@
 <script>
 (function(){
   "use strict";
-  var VERSION="1.0.2";
+  var VERSION="1.0.3";
   var $ = function(id){ return document.getElementById(id); };
   var timerEl=$("timer"), stateEl=$("state"), noteEl=$("note"), titleEl=$("title"), langEl=$("lang");
   var btnRec=$("btnRec"), btnPause=$("btnPause"), btnStop=$("btnStop"), btnNew=$("btnNew");
@@ -237,6 +238,7 @@
   var recognition=null, speechWanted=false, speechBlocked=false, restartTimer=null;
   var segments=[], currentTitle="", currentLang="id-ID", wakeLock=null, levels=[];
   var currentMode="both", noSpeechCount=0, screenUnsaved=false;
+  var interimText="", pendingStart=null, breakNext=false;
   var MODE_KEY="perekam-transkrip-mode";
   var modeRadios=Array.prototype.slice.call(document.querySelectorAll('input[name="mode"]'));
 
@@ -369,19 +371,75 @@
     rafId=requestAnimationFrame(meterLoop);
   }
 
+  var PARA_GAP=15; /* jeda lama: di atas 15 detik -> paragraf baru */
+  function segEnd(seg,next){
+    if(seg && typeof seg.endT==="number") return seg.endT;
+    /* segmen lama tanpa endT: perkirakan akhir dari jumlah kata,
+       dibatasi tidak melewati awal segmen berikutnya */
+    var words=String(seg.text||"").trim().split(/\s+/).filter(Boolean).length;
+    var est=(seg.t||0)+Math.max(1,words*0.4);
+    if(next && typeof next.t==="number") est=Math.min(est,next.t);
+    return est;
+  }
+  function sentenceDisplay(text){
+    var t=String(text||"").trim();
+    t=t.replace(/^([^A-Za-z]*)([a-z])/,function(m,pre,ch){ return pre+ch.toUpperCase(); });
+    if(t && !/[.!?…]["'”’)]*$/.test(t)) t=t.replace(/[,;:]+$/,"")+".";
+    return t;
+  }
+  function paragraphs(segs){
+    var paras=[], cur=null;
+    (segs||[]).forEach(function(seg,i){
+      var prev=i>0?segs[i-1]:null;
+      var gap=prev ? (seg.t||0)-segEnd(prev,seg) : 0;
+      if(!cur || seg.br || gap>PARA_GAP){
+        cur={t:seg.t||0,sentences:[]};
+        paras.push(cur);
+      }
+      cur.sentences.push(sentenceDisplay(seg.text));
+    });
+    return paras.map(function(p){ return {t:p.t,text:p.sentences.join(" ")}; });
+  }
+  function paragraphText(segs,withTime){
+    return paragraphs(segs).map(function(p){
+      return withTime ? "["+fmt(p.t)+"] "+p.text : p.text;
+    }).join("\n\n");
+  }
+  function interimStartsNewPara(){
+    if(!segments.length || !interimText) return false;
+    if(breakNext) return true;
+    var last=segments[segments.length-1];
+    var start=(pendingStart!==null?pendingStart:elapsed());
+    return start-segEnd(last,null)>PARA_GAP;
+  }
   function renderTranscript(){
-    emptyEl.style.display = segments.length ? "none" : "";
-    segmentsEl.innerHTML = segments.map(function(s){
-      return '<p class="seg"><time>['+fmt(s.t)+']</time>'+esc(s.text)+'</p>';
-    }).join("");
+    emptyEl.style.display = (segments.length || interimText) ? "none" : "";
+    var paras=paragraphs(segments);
+    var html=paras.map(function(p){
+      return '<p class="seg"><time>['+fmt(p.t)+']</time>'+esc(p.text)+'</p>';
+    });
+    if(interimText){
+      var span='<span class="interim-inline">'+esc(interimText)+'</span>';
+      if(!paras.length){
+        html.push('<p class="seg"><time>['+fmt(pendingStart!==null?pendingStart:elapsed())+']</time>'+span+'</p>');
+      }else if(interimStartsNewPara()){
+        html.push('<p class="seg"><time>['+fmt(pendingStart!==null?pendingStart:elapsed())+']</time>'+span+'</p>');
+      }else{
+        html[html.length-1]=html[html.length-1].replace(/<\/p>$/," "+span+"</p>");
+      }
+    }
+    segmentsEl.innerHTML=html.join("");
+    interimEl.textContent="";
     var words=segments.reduce(function(n,s){ return n + (s.text.trim()?s.text.trim().split(/\s+/).length:0); },0);
     wordCountEl.textContent=words+" kata";
     var box=$("transcript"); box.scrollTop=box.scrollHeight;
   }
+  function setInterim(text){
+    interimText=text||"";
+    renderTranscript();
+  }
   function transcriptText(withTime){
-    return segments.map(function(s){
-      return withTime ? "["+fmt(s.t)+"] "+s.text : s.text;
-    }).join(withTime ? "\n" : " ");
+    return paragraphText(segments,withTime);
   }
 
   function makeRecognition(){
@@ -392,7 +450,7 @@
     rec.onstart=function(){ if(speechWanted) setSpeechStatus("Transkrip: Mendengarkan — menunggu suara","on"); };
     rec.onaudiostart=function(){ if(speechWanted) setSpeechStatus("Transkrip: Mendengarkan — menunggu suara","on"); };
     rec.onsoundstart=function(){ if(speechWanted) setSpeechStatus("Transkrip: Mendengarkan — ada suara masuk","hearing"); };
-    rec.onspeechstart=function(){ if(speechWanted) setSpeechStatus("Transkrip: Mendengarkan — suara terdeteksi","hearing"); };
+    rec.onspeechstart=function(){ if(speechWanted){ if(pendingStart===null) pendingStart=elapsed(); setSpeechStatus("Transkrip: Mendengarkan — suara terdeteksi","hearing"); } };
     rec.onspeechend=function(){ if(speechWanted) setSpeechStatus("Transkrip: Menunggu suara","on"); };
     rec.onsoundend=function(){ if(speechWanted) setSpeechStatus("Transkrip: Menunggu suara","on"); };
     rec.onaudioend=function(){ if(speechWanted && recording && !paused) setSpeechStatus("Transkrip: Terputus — menyambung lagi…",""); };
@@ -407,15 +465,18 @@
         if(res.isFinal){
           var last=segments[segments.length-1];
           if(!last || last.text!==text){
-            segments.push({t:elapsed(),text:text});
-            renderTranscript();
+            var endT=elapsed();
+            var seg={t:(pendingStart!==null?pendingStart:endT),endT:endT,text:text};
+            if(breakNext && segments.length) seg.br=true;
+            segments.push(seg);
           }
+          pendingStart=null; breakNext=false;
         }else{
+          if(pendingStart===null) pendingStart=elapsed();
           interim += (interim?" ":"")+text;
         }
       }
-      interimEl.textContent=interim;
-      var box=$("transcript"); box.scrollTop=box.scrollHeight;
+      setInterim(interim);
     };
     rec.onerror=function(ev){
       var err=ev.error||"";
@@ -450,7 +511,8 @@
       }
     };
     rec.onend=function(){
-      interimEl.textContent="";
+      if(interimText) setInterim("");
+      if(!speechWanted || paused) pendingStart=null;
       if(speechWanted && recording && !paused && !speechBlocked)
         setSpeechStatus("Transkrip: Terputus — menyambung lagi…","");
       if(speechWanted && recording && !paused && !speechBlocked){
@@ -474,7 +536,7 @@
     speechWanted=false;
     clearTimeout(restartTimer);
     if(recognition){ try{ recognition.stop(); }catch(e){} recognition=null; }
-    interimEl.textContent="";
+    if(interimText) setInterim("");
   }
 
   function pickMime(){
@@ -526,7 +588,7 @@
         showNote("Browser ini tidak menyediakan transkrip langsung. Buka aplikasi ini di Chrome HP, atau pilih mode Rekam Audio Saja.");
         return;
       }
-      segments=[]; interimEl.textContent=""; renderTranscript();
+      segments=[]; interimText=""; pendingStart=null; breakNext=false; renderTranscript();
       currentTitle=titleEl.value.trim()||defaultTitle();
       titleEl.value=currentTitle;
       currentLang=langEl.value;
@@ -563,7 +625,7 @@
       setButtons();
       return;
     }
-    segments=[]; interimEl.textContent=""; renderTranscript();
+    segments=[]; interimText=""; pendingStart=null; breakNext=false; renderTranscript();
     currentTitle=titleEl.value.trim()||defaultTitle();
     titleEl.value=currentTitle;
     currentLang=langEl.value;
@@ -600,7 +662,7 @@
   function pauseRecording(){
     if(!recording) return;
     if(!paused){
-      elapsedBefore=elapsed(); paused=true;
+      elapsedBefore=elapsed(); paused=true; breakNext=true; pendingStart=null;
       if(recorder){ try{ recorder.pause(); }catch(e){} }
       if(currentMode!=="audio") stopSpeech();
       if(currentMode!=="audio") setSpeechStatus("Transkrip: Jeda","");
@@ -720,8 +782,8 @@
     var lines=[item.title,"Tanggal: "+new Date(item.createdAt).toLocaleString("id-ID"),
       "Durasi: "+fmt(item.duration),"Bahasa: "+(item.lang==="en-US"?"English (US)":"Bahasa Indonesia"),
       "Mode: "+modeLabel(item.mode||(item.blob?"both":"transcript"))+(item.blob?"":" (tanpa audio)"),""];
-    (item.segments||[]).forEach(function(s){ lines.push("["+fmt(s.t)+"] "+s.text); });
-    if(!(item.segments||[]).length) lines.push("(tidak ada transkrip)");
+    if((item.segments||[]).length) lines.push(paragraphText(item.segments,true));
+    else lines.push("(tidak ada transkrip)");
     return lines.join("\n");
   }
 
@@ -736,11 +798,11 @@
       var div=document.createElement("div");
       div.className="saved-item";
       var when=new Date(item.createdAt).toLocaleString("id-ID",{dateStyle:"medium",timeStyle:"short"});
-      var plain=(item.segments||[]).map(function(s){ return "["+fmt(s.t)+"] "+s.text; }).join("\n");
+      var plain=paragraphText(item.segments||[],true);
       var itemMode=item.mode||(item.blob?"both":"transcript");
       div.innerHTML=
         '<div class="saved-title">'+esc(item.title)+'</div>'+
-        '<div class="saved-meta">'+esc(when)+' · durasi '+fmt(item.duration)+' · '+(item.segments||[]).length+' baris transkrip · '+esc(modeLabel(itemMode))+'</div>';
+        '<div class="saved-meta">'+esc(when)+' · durasi '+fmt(item.duration)+' · '+(item.segments||[]).length+' kalimat transkrip · '+esc(modeLabel(itemMode))+'</div>';
       if(item.blob){
         var audio=document.createElement("audio");
         audio.controls=true; audio.preload="metadata";
@@ -803,7 +865,7 @@
     if(recording) return;
     if(screenUnsaved && (segments.length || elapsedBefore>0) &&
        !confirm("Di layar ada hasil yang belum tersimpan. Mulai rekaman baru dan bersihkan layar? Rekaman yang sudah tersimpan tetap ada.")) return;
-    segments=[]; interimEl.textContent=""; elapsedBefore=0; timerEl.textContent="00:00";
+    segments=[]; interimText=""; pendingStart=null; breakNext=false; elapsedBefore=0; timerEl.textContent="00:00";
     titleEl.value=""; currentTitle=""; chunks=[]; levels=[]; noSpeechCount=0; speechBlocked=false;
     screenUnsaved=false;
     showNote("");
