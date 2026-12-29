@@ -81,6 +81,7 @@
   .btn-rec.recording{background:var(--red-dark)}
   .btn-soft{flex:1;background:var(--soft);color:var(--teal-dark);border:1px solid var(--line)}
   .btn-small{padding:9px 12px;border-radius:11px;font-size:13.5px;flex:0 1 auto}
+  .btn-share{background:var(--teal);color:#fff}
   .btn-new{width:100%;margin-top:10px;background:var(--teal);color:#fff;font-size:16px;box-shadow:0 10px 22px rgba(11,122,104,.25)}
   .note{background:var(--warn);color:var(--warn-ink);border:1px solid #ffe1ae;border-radius:13px;
     padding:11px 13px;font-size:13.5px;line-height:1.5;margin-top:14px;display:none}
@@ -125,7 +126,7 @@
         <h1>Perekam Transkrip</h1>
         <p class="sub">Rekam suara, teksnya muncul langsung saat orang berbicara.</p>
         <div class="headrow">
-          <span class="ver" id="verBadge">v1.0.3</span>
+          <span class="ver" id="verBadge">v1.0.4</span>
           <button class="btn-head" id="btnUpdate" type="button">↻ Cek Update</button>
           <button class="btn-head" id="btnInstall" type="button" style="display:none">⬇ Pasang Aplikasi</button>
         </div>
@@ -150,7 +151,7 @@
       <label class="mode-opt" data-mode="transcript">
         <input type="radio" name="mode" value="transcript">
         <span class="mode-name">Transkrip Langsung</span>
-        <span class="mode-desc">Untuk HP. Teks muncul saat bicara, tanpa file audio.</span>
+        <span class="mode-desc">Untuk HP, suara dekat saja (30–50 cm). Teks muncul saat bicara, tanpa file audio. Sensitivitasnya punya Chrome, tidak bisa diatur aplikasi.</span>
       </label>
       <label class="mode-opt" data-mode="both">
         <input type="radio" name="mode" value="both">
@@ -159,11 +160,11 @@
       </label>
       <label class="mode-opt" data-mode="audio">
         <input type="radio" name="mode" value="audio">
-        <span class="mode-name">Rekam Audio Saja</span>
-        <span class="mode-desc">Untuk HP kalau cuma butuh file suaranya, tanpa teks.</span>
+        <span class="mode-name">Rekam Audio — Daya Tangkap Terbaik</span>
+        <span class="mode-desc">Untuk suara orang lain / agak jauh. Rekam dulu, lalu kirim ke Ethéa untuk transkrip akurat.</span>
       </label>
     </div>
-    <p class="mode-note">Di HP, rekam audio dan transkrip langsung tidak bisa barengan — mikrofonnya rebutan. Pilih Transkrip Langsung untuk teksnya, Rekam Audio Saja untuk file suaranya.</p>
+    <p class="mode-note">Di HP, rekam audio dan transkrip langsung tidak bisa barengan — mikrofonnya rebutan. Transkrip Langsung hanya peka untuk suara dekat; untuk suara orang lain atau agak jauh pakai <b>Rekam Audio — Daya Tangkap Terbaik</b> (mikrofon diperkuat otomatis), lalu tekan <b>Kirim ke Ethéa</b> pada rekaman tersimpan untuk transkrip akuratnya.</p>
 
     <div class="row">
       <div class="field">
@@ -223,7 +224,7 @@
 <script>
 (function(){
   "use strict";
-  var VERSION="1.0.3";
+  var VERSION="1.0.4";
   var $ = function(id){ return document.getElementById(id); };
   var timerEl=$("timer"), stateEl=$("state"), noteEl=$("note"), titleEl=$("title"), langEl=$("lang");
   var btnRec=$("btnRec"), btnPause=$("btnPause"), btnStop=$("btnStop"), btnNew=$("btnNew");
@@ -234,8 +235,8 @@
 
   var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition || null;
   var recording=false, paused=false, startedAt=0, elapsedBefore=0, timerInt=null;
-  var stream=null, recorder=null, chunks=[], mimeType="", audioCtx=null, analyser=null, rafId=null;
-  var recognition=null, speechWanted=false, speechBlocked=false, restartTimer=null;
+  var stream=null, processedStream=null, recorder=null, chunks=[], mimeType="", audioCtx=null, analyser=null, rafId=null;
+  var recognition=null, speechWanted=false, speechBlocked=false, restartTimer=null, restartFailCount=0;
   var segments=[], currentTitle="", currentLang="id-ID", wakeLock=null, levels=[];
   var currentMode="both", noSpeechCount=0, screenUnsaved=false;
   var interimText="", pendingStart=null, breakNext=false;
@@ -278,7 +279,7 @@
   }
   function modeLabel(m){
     if(m==="transcript") return "Transkrip Langsung";
-    if(m==="audio") return "Rekam Audio Saja";
+    if(m==="audio") return "Rekam Audio — Daya Tangkap Terbaik";
     return "Rekam + Transkrip";
   }
   function setSpeechStatus(text,dot){
@@ -338,7 +339,7 @@
     }else{
       pillSpeech.textContent="Transkrip langsung: tidak ada di browser ini";
       pillSpeech.className="pill bad";
-      if(selectedMode()!=="audio") showNote("Browser ini tidak menyediakan transkrip langsung. Buka aplikasi ini di Chrome (HP atau laptop) supaya teksnya muncul saat merekam, atau pilih mode Rekam Audio Saja.");
+      if(selectedMode()!=="audio") showNote("Browser ini tidak menyediakan transkrip langsung. Buka aplikasi ini di Chrome (HP atau laptop) supaya teksnya muncul saat merekam, atau pilih mode Rekam Audio — Daya Tangkap Terbaik.");
     }
     updateNet();
   }
@@ -447,7 +448,7 @@
     rec.continuous=true;
     rec.interimResults=true;
     rec.lang=currentLang;
-    rec.onstart=function(){ if(speechWanted) setSpeechStatus("Transkrip: Mendengarkan — menunggu suara","on"); };
+    rec.onstart=function(){ restartFailCount=0; if(speechWanted) setSpeechStatus("Transkrip: Mendengarkan — menunggu suara","on"); };
     rec.onaudiostart=function(){ if(speechWanted) setSpeechStatus("Transkrip: Mendengarkan — menunggu suara","on"); };
     rec.onsoundstart=function(){ if(speechWanted) setSpeechStatus("Transkrip: Mendengarkan — ada suara masuk","hearing"); };
     rec.onspeechstart=function(){ if(speechWanted){ if(pendingStart===null) pendingStart=elapsed(); setSpeechStatus("Transkrip: Mendengarkan — suara terdeteksi","hearing"); } };
@@ -488,7 +489,7 @@
         noSpeechCount++;
         setSpeechStatus("Transkrip: Menunggu suara — belum ada suara yang terbaca","on");
         if(noSpeechCount>=2){
-          showNote("Transkrip belum menangkap suara ("+noSpeechCount+"x tidak ada suara terbaca). Dekatkan HP ke yang bicara, pastikan izin mikrofon untuk situs ini diizinkan di Chrome, dan internet nyala. Aplikasi tetap mencoba mendengarkan.");
+          showNote("Transkrip belum menangkap suara ("+noSpeechCount+"x tidak ada suara terbaca). Mode ini hanya peka untuk suara dekat: dekatkan HP 30–50 cm ke yang bicara, mikrofon di bawah HP jangan tertutup, pastikan izin mikrofon di Chrome diizinkan dan internet nyala. Kalau yang bicara orang lain / agak jauh, berhenti lalu pakai mode Rekam Audio — Daya Tangkap Terbaik, hasilnya kirim ke Ethéa. Aplikasi tetap mencoba mendengarkan.");
         }
         return;
       }
@@ -517,11 +518,15 @@
         setSpeechStatus("Transkrip: Terputus — menyambung lagi…","");
       if(speechWanted && recording && !paused && !speechBlocked){
         clearTimeout(restartTimer);
+        /* sambung lagi secepatnya (~100ms) supaya awal kalimat tidak hilang;
+           bila start gagal beruntun, jeda diperpanjang agar tidak loop rapat */
+        var delay=restartFailCount ? Math.min(100*Math.pow(2,restartFailCount),2000) : 100;
         restartTimer=setTimeout(function(){
           if(speechWanted && recording && !paused){
-            try{ recognition=makeRecognition(); recognition.start(); }catch(e){}
+            try{ recognition=makeRecognition(); recognition.start(); }
+            catch(e){ restartFailCount++; }
           }
-        },300);
+        },delay);
       }
     };
     return rec;
@@ -585,14 +590,14 @@
       /* HP: mikrofon hanya bisa dipakai satu API. Mode ini HANYA SpeechRecognition,
          tanpa getUserMedia/MediaRecorder yang memblokir transkrip di Android. */
       if(!SpeechRecognition){
-        showNote("Browser ini tidak menyediakan transkrip langsung. Buka aplikasi ini di Chrome HP, atau pilih mode Rekam Audio Saja.");
+        showNote("Browser ini tidak menyediakan transkrip langsung. Buka aplikasi ini di Chrome HP, atau pilih mode Rekam Audio — Daya Tangkap Terbaik.");
         return;
       }
       segments=[]; interimText=""; pendingStart=null; breakNext=false; renderTranscript();
       currentTitle=titleEl.value.trim()||defaultTitle();
       titleEl.value=currentTitle;
       currentLang=langEl.value;
-      chunks=[]; mimeType=""; recorder=null; stream=null; speechBlocked=false; noSpeechCount=0; levels=[];
+      chunks=[]; mimeType=""; recorder=null; stream=null; speechBlocked=false; noSpeechCount=0; restartFailCount=0; levels=[];
       recording=true; paused=false; elapsedBefore=0; startedAt=Date.now(); screenUnsaved=true;
       applyModeUI();
       startSpeech();
@@ -611,7 +616,7 @@
       return;
     }
     try{
-      stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+      stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1,sampleRate:{ideal:48000}}});
     }catch(e){
       var name=e && e.name ? e.name : "";
       if(name==="NotFoundError" || name==="OverconstrainedError"){
@@ -629,23 +634,44 @@
     currentTitle=titleEl.value.trim()||defaultTitle();
     titleEl.value=currentTitle;
     currentLang=langEl.value;
-    chunks=[]; mimeType=pickMime(); speechBlocked=false; noSpeechCount=0; levels=[];
+    chunks=[]; mimeType=pickMime(); speechBlocked=false; noSpeechCount=0; restartFailCount=0; levels=[];
+    /* Daya tangkap diperkuat: kompresor meratakan suara pelan-keras lalu
+       penguat moderat, supaya suara agak jauh tetap terbaca jelas.
+       Bila Web Audio gagal, rekam stream mentah seperti biasa. */
+    processedStream=null; analyser=null;
+    var recStream=stream;
     try{
-      recorder=mimeType ? new MediaRecorder(stream,{mimeType:mimeType}) : new MediaRecorder(stream);
+      audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+      if(audioCtx.state==="suspended" && audioCtx.resume) audioCtx.resume();
+      var src=audioCtx.createMediaStreamSource(stream);
+      var comp=audioCtx.createDynamicsCompressor();
+      comp.threshold.value=-24; comp.knee.value=18; comp.ratio.value=12;
+      comp.attack.value=0.003; comp.release.value=0.25;
+      var gain=audioCtx.createGain(); gain.gain.value=1.8;
+      var dest=audioCtx.createMediaStreamDestination();
+      src.connect(comp); comp.connect(gain); gain.connect(dest);
+      analyser=audioCtx.createAnalyser(); analyser.fftSize=1024;
+      gain.connect(analyser); /* level meter membaca sesudah penguat */
+      processedStream=dest.stream;
+      recStream=processedStream;
     }catch(e){
-      recorder=new MediaRecorder(stream);
+      analyser=null; processedStream=null; recStream=stream;
+      if(audioCtx){ try{ audioCtx.close(); }catch(e2){} audioCtx=null; }
+    }
+    var recOpts={audioBitsPerSecond:128000};
+    if(mimeType) recOpts.mimeType=mimeType;
+    try{
+      recorder=new MediaRecorder(recStream,recOpts);
+    }catch(e){
+      try{ recorder=mimeType ? new MediaRecorder(recStream,{mimeType:mimeType}) : new MediaRecorder(recStream); }
+      catch(e2){ recorder=new MediaRecorder(recStream); }
     }
     mimeType=recorder.mimeType||mimeType||"audio/webm";
     recorder.ondataavailable=function(ev){ if(ev.data && ev.data.size) chunks.push(ev.data); };
     recorder.onstop=onRecorderStop;
     recording=true; paused=false; elapsedBefore=0; startedAt=Date.now(); screenUnsaved=true;
     recorder.start(1000);
-    try{
-      audioCtx=new (window.AudioContext||window.webkitAudioContext)();
-      var src=audioCtx.createMediaStreamSource(stream);
-      analyser=audioCtx.createAnalyser(); analyser.fftSize=1024;
-      src.connect(analyser); meterLoop();
-    }catch(e){ drawWave(); }
+    if(analyser) meterLoop(); else drawWave();
     applyModeUI();
     if(currentMode==="both") startSpeech();
     else setSpeechStatus("","");
@@ -655,7 +681,7 @@
     clearInterval(timerInt);
     timerInt=setInterval(function(){ timerEl.textContent=fmt(elapsed()); },250);
     timerEl.textContent="00:00";
-    setState(currentMode==="both" && SpeechRecognition ? "Merekam — bicara saja, teks muncul di bawah" : "Merekam audio saja",true);
+    setState(currentMode==="both" && SpeechRecognition ? "Merekam — bicara saja, teks muncul di bawah" : "Merekam audio — daya tangkap terbaik, suara diperkuat otomatis",true);
     setButtons();
   }
 
@@ -699,6 +725,7 @@
     if(rafId) cancelAnimationFrame(rafId);
     analyser=null;
     if(audioCtx){ try{ await audioCtx.close(); }catch(e){} audioCtx=null; }
+    if(processedStream){ processedStream.getTracks().forEach(function(t){ t.stop(); }); processedStream=null; }
     if(stream){ stream.getTracks().forEach(function(t){ t.stop(); }); stream=null; }
     if(wakeLock){ try{ await wakeLock.release(); }catch(e){} wakeLock=null; }
     levels=[]; drawWave();
@@ -787,6 +814,31 @@
     return lines.join("\n");
   }
 
+
+  async function shareRecording(item,btn){
+    var filename=safeName(item.title)+"."+extFor(item.mime||"");
+    var type=item.mime||(item.blob&&item.blob.type)||"audio/webm";
+    var data=null;
+    try{
+      if(typeof File!=="undefined"){
+        data={title:item.title,
+          text:"Ethéa, tolong transkripkan rekaman ini dan rapikan jadi notulensi: "+item.title,
+          files:[new File([item.blob],filename,{type:type})]};
+      }
+    }catch(e){ data=null; }
+    if(data && navigator.canShare && navigator.canShare(data) && navigator.share){
+      try{ await navigator.share(data); return; }
+      catch(e){
+        if(e && e.name==="AbortError") return; /* dibatalkan ro, bukan error */
+        /* lanjut ke fallback unduh di bawah */
+      }
+    }
+    downloadBlob(item.blob,filename);
+    showNote("Berbagi file langsung tidak didukung browser ini, jadi file audionya diunduh. Kirim file \""+filename+"\" itu ke Ethéa (Muse / WhatsApp) untuk ditranskripkan dan dirapikan jadi notulensi.");
+    setState("Audio diunduh — kirim file itu ke Ethéa",false);
+    if(btn){ btn.textContent="Terunduh — kirim ke Ethéa"; setTimeout(function(){ btn.textContent="Kirim ke Ethéa"; },2600); }
+  }
+
   async function renderSaved(){
     var items=[];
     try{ items=await idbAll(); }catch(e){}
@@ -820,6 +872,9 @@
       div.appendChild(tx);
       var actions=document.createElement("div");
       actions.className="actions";
+      var bShare=document.createElement("button");
+      bShare.className="btn-share btn-small"; bShare.textContent="Kirim ke Ethéa";
+      bShare.onclick=function(){ if(item.blob) shareRecording(item,bShare); };
       var bAudio=document.createElement("button");
       bAudio.className="btn-soft btn-small"; bAudio.textContent="Unduh audio";
       bAudio.onclick=function(){ if(item.blob) downloadBlob(item.blob,safeName(item.title)+"."+extFor(item.mime||"")); };
@@ -839,7 +894,7 @@
         if(!confirm('Hapus rekaman "'+item.title+'" dari perangkat ini?')) return;
         await idbDelete(item.id); renderSaved();
       };
-      if(item.blob) actions.appendChild(bAudio);
+      if(item.blob){ actions.appendChild(bShare); actions.appendChild(bAudio); }
       actions.appendChild(bTxt);
       actions.appendChild(bCopy); actions.appendChild(bDel);
       div.appendChild(actions);
